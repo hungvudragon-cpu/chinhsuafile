@@ -3,31 +3,54 @@
 from __future__ import annotations
 
 import difflib
+import shutil
+import subprocess
 from pathlib import Path
 from docx import Document
 from docxcompose.composer import Composer
 
 from app.config import has_ms_word
 from app.services.page_utils import parse_page_ranges
-from app.services.pdf_service import render_pdf_thumbnails
+from app.services.pdf_service import render_pdf_thumbnails, split_pdf
 from app.services.word_com import docx_to_pdf_com, extract_docx_page_ranges_com
 
 
-def docx_to_pdf(docx_path: Path, pdf_path: Path) -> Path:
-    """Convert DOCX to PDF using Microsoft Word COM."""
-    if not has_ms_word():
-        raise RuntimeError("Tính năng xuất PDF từ Word cần Microsoft Word trên hệ thống.")
-    docx_to_pdf_com(docx_path, pdf_path)
+def _convert_docx_to_pdf_libreoffice(docx_path: Path, pdf_path: Path) -> Path:
+    """Convert DOCX to PDF using LibreOffice headless."""
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        raise RuntimeError(
+            "Không tìm thấy Microsoft Word hoặc LibreOffice trên hệ thống để xử lý trang Word."
+        )
+    out_dir = pdf_path.parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [soffice, "--headless", "--convert-to", "pdf", "--outdir", str(out_dir), str(docx_path)],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    generated_pdf = out_dir / f"{docx_path.stem}.pdf"
+    if not generated_pdf.exists():
+        raise RuntimeError("LibreOffice không tạo được file PDF từ Word.")
+    if generated_pdf != pdf_path:
+        generated_pdf.replace(pdf_path)
     return pdf_path
 
 
+def docx_to_pdf(docx_path: Path, pdf_path: Path) -> Path:
+    """Convert DOCX to PDF using Microsoft Word COM or LibreOffice fallback."""
+    if has_ms_word():
+        docx_to_pdf_com(docx_path, pdf_path)
+        return pdf_path
+    return _convert_docx_to_pdf_libreoffice(docx_path, pdf_path)
+
+
 def render_docx_thumbnails(docx_path: Path, thumb_dir: Path, prefix: str) -> list[dict]:
-    """Render DOCX pages to thumbnails by converting temporarily to PDF via Word COM."""
-    if not has_ms_word():
-        raise RuntimeError("Xem trước từng trang Word cần Microsoft Word trên hệ thống.")
+    """Render DOCX pages to thumbnails by converting temporarily to PDF."""
     temp_pdf = thumb_dir / f"{prefix}_preview.pdf"
     try:
-        docx_to_pdf_com(docx_path, temp_pdf)
+        docx_to_pdf(docx_path, temp_pdf)
         return render_pdf_thumbnails(temp_pdf, thumb_dir, prefix)
     finally:
         temp_pdf.unlink(missing_ok=True)
@@ -60,9 +83,14 @@ def split_docx_by_pages(
     ranges_str: str = "",
     every_n: int = 1,
 ) -> list[Path]:
-    """Split a DOCX file by rendered pages using Word COM."""
+    """Split a DOCX file by rendered pages using Word COM or LibreOffice fallback."""
     if not has_ms_word():
-        raise RuntimeError("Tách file Word theo trang cần Microsoft Word trên hệ thống.")
+        temp_pdf = output_dir / f"{docx_path.stem}_converted.pdf"
+        try:
+            _convert_docx_to_pdf_libreoffice(docx_path, temp_pdf)
+            return split_pdf(temp_pdf, mode, output_dir, ranges_str, every_n)
+        finally:
+            temp_pdf.unlink(missing_ok=True)
 
     # Convert to temp PDF briefly to get exact page count reliably
     temp_pdf = output_dir / f"{docx_path.stem}_count.pdf"
