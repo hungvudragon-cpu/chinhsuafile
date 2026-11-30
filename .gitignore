@@ -1,0 +1,12 @@
+node_modules/
+.env
+.DS_Store
+dist/
+dist-ssr/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/storage/
+*.log
+_test_fixtures/
